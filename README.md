@@ -18,6 +18,12 @@ The nozzle is lifted a few millimetres and your normal `CANCEL_PRINT` runs.
 > Klipper update can break it. Test it carefully on your own printer, with a
 > hand near the power switch, before relying on it. Use at your own risk.
 
+> [!IMPORTANT]
+> **Using version 1.0.0? Please update.** It breaks manual calibration
+> (`PROBE_CALIBRATE`, `CARTOGRAPHER_SCAN_CALIBRATE`, ...) with
+> `gcode command ABORT already registered`. In 1.1.0 the `ABORT` command is
+> renamed to `PRINT_ABORT`. See the [changelog](CHANGELOG.md).
+
 ---
 
 ## Features
@@ -43,7 +49,7 @@ The nozzle is lifted a few millimetres and your normal `CANCEL_PRINT` runs.
 
 ## Requirements
 
-- Klipper (tested on master, November 2026)
+- Klipper (tested on master, December 2026)
 - A `[pause_resume]` section (already present in the Mainsail and Fluidd
   configs)
 - Moonraker with Mainsail or Fluidd for the Cancel button. Typing
@@ -53,7 +59,7 @@ The nozzle is lifted a few millimetres and your normal `CANCEL_PRINT` runs.
 
 ```bash
 cd ~
-git clone https://github.com/vndk36/klipper-print-abort.git
+git clone https://github.com/<your-user>/klipper-print-abort.git
 ln -sf ~/klipper-print-abort/print_abort.py ~/klipper/klippy/extras/print_abort.py
 # keep the Klipper repo clean for Moonraker's update manager
 echo "klippy/extras/print_abort.py" >> ~/klipper/.git/info/exclude
@@ -82,6 +88,15 @@ If you run a fork such as Kalico, or a non-default install path, put the file
 in the `klippy/extras/` folder of the Klipper that actually runs:
 `systemctl cat klipper | grep ExecStart` shows which one that is.
 
+### Updating
+
+```bash
+cd ~/klipper-print-abort && git pull
+sudo systemctl restart klipper
+```
+
+Check the [changelog](CHANGELOG.md) for breaking changes.
+
 ### Optional: updates through Moonraker
 
 Add this to `moonraker.conf`:
@@ -90,7 +105,7 @@ Add this to `moonraker.conf`:
 [update_manager print_abort]
 type: git_repo
 path: ~/klipper-print-abort
-origin: https://github.com/vndk36/klipper-print-abort.git
+origin: https://github.com/<your-user>/klipper-print-abort.git
 primary_branch: main
 managed_services: klipper
 is_system_service: False
@@ -103,7 +118,7 @@ All options are optional:
 ```ini
 [print_abort]
 #verbose: True
-#   Print "abort requested" / "interrupted after x.xs" in the console.
+#   Print "interrupted after x.xs" in the console.
 #motors_off_on_homing_abort: True
 #   After an aborted homing, Klipper's normal reaction to a failed G28 is to
 #   switch all motors off and mark every axis unhomed. Set this to False to
@@ -128,7 +143,11 @@ All options are optional:
 |---|---|
 | `ABORT_DISABLE` | Start a section that a cancel can't interrupt. Sections can be nested. |
 | `ABORT_ENABLE` | End the section. A cancel requested during it fires on the next line. `FORCE=1` clears every nesting level. |
-| `ABORT` | Typed in the console while something runs: interrupts it and runs `abort_gcode`, without `CANCEL_PRINT`. When idle, it just runs `abort_gcode`. |
+| `PRINT_ABORT` | Typed in the console while something runs: interrupts it and runs `abort_gcode`, without `CANCEL_PRINT`. When idle, it just runs `abort_gcode`. |
+
+Plain `ABORT` belongs to Klipper: it cancels a manual calibration. Up to
+version 1.0.0 this extension used that name, which made those calibrations
+crash.
 
 Status variables for macros: `printer.print_abort.disable_depth` and
 `printer.print_abort.abort_pending`.
@@ -157,7 +176,7 @@ lock. A macro counts as one command. A cancel request from the API has to wait
 for that lock, so it only runs once the macro has finished.
 
 `print_abort` sits in front of the cancel request (Moonraker's
-`pause_resume/cancel` endpoint, and `CANCEL_PRINT` / `ABORT` sent through
+`pause_resume/cancel` endpoint, and `CANCEL_PRINT` / `PRINT_ABORT` sent through
 `gcode/script`):
 
 1. If the lock is free (nothing long running), the request is passed on
@@ -195,18 +214,28 @@ for that lock, so it only runs once the macro has finished.
 
 ## Tested
 
-Tested with Klipper master (November 2026) in a simulated Klipper environment:
-real Klipper code, batch mode, with the homing drip loop running in real time.
-Cases covered:
+Tested with Klipper master in a simulated Klipper environment: real Klipper
+code in batch mode, with no real printer attached.
+
+Checked for 1.1.0 (December 2026):
 
 | Scenario | Result |
 |---|---|
-| Long macro, nested macros (console and print from a file) | Interrupted in ~10 ms, job **cancelled** |
+| `MANUAL_PROBE`, `Z_ENDSTOP_CALIBRATE` with `TESTZ` / `ACCEPT` / `ABORT` | Work normally (1.0.0 crashed Klipper on `MANUAL_PROBE`) |
+| Cancel after a finished manual calibration | Still interrupts a running macro |
+| Nested macros, from the console and from a printed file | Interrupted in ~10 ms, printed file ends as **cancelled** |
+| `PRINT_ABORT` during a macro and when idle | Interrupts and lifts Z / only lifts Z, no `CANCEL_PRINT` |
+| `ABORT_DISABLE` section | Cancel deferred to the end of the section |
 | `M109` / `TEMPERATURE_WAIT` | Interrupted within 1 s |
-| `G28 Z` (15 s move), cancel after 2 s | Stopped after 2.00 s; motors off, unhomed |
-| `G28` inside a macro inside a print from a file | Stopped, job **cancelled** |
+| `G28 Z` (15 s move), cancel after 2 s | Stopped after 2.00 s |
+| `G28` inside a print from a file | Stopped, job **cancelled** |
+
+Checked for 1.0.0 (November 2026), not repeated for 1.1.0:
+
+| Scenario | Result |
+|---|---|
 | `PROBE` from Z=40, cancel after 1.5 s | Stopped at Z 32.5, position kept, Z lifted to 37.5 |
-| `ABORT_DISABLE` sections (nested, error inside, homing inside) | Cancel deferred to the end of the section, depth reset after errors |
+| Homing inside an `ABORT_DISABLE` section | Cancel deferred to the end of the section |
 | `motors_off_on_homing_abort: False` | Motors kept on, re-homing and cancelling again works |
 | Double click on Cancel | Second click just runs `CANCEL_PRINT` again, harmless |
 
@@ -222,5 +251,4 @@ not tested. Feedback and issue reports are welcome.
   repository author, who tested and maintains it.
 - Parts of the heater wait loops are adapted from Klipper's
   `klippy/extras/heaters.py`.
-- Licensed under the **GNU GPLv3**, the same licence as Klipper. Add a
-  `LICENSE` file with the GPLv3 text to the repository.
+- Licensed under the **GNU GPLv3**, the same licence as Klipper.

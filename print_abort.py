@@ -7,9 +7,9 @@
 # a nozzle wipe, ...) or a M109/M190/TEMPERATURE_WAIT finishes.
 #
 # This module intercepts the cancel request (pause_resume/cancel endpoint
-# used by the UI cancel button, and CANCEL_PRINT / ABORT typed in the
-# console) while another command holds the G-code mutex. It sets a flag that
-# is checked:
+# used by the UI cancel button, and CANCEL_PRINT / PRINT_ABORT typed in
+# the console) while another command holds the G-code mutex. It sets a flag
+# that is checked:
 #   - before every line of every macro / script
 #   - every second inside M109 / M190 / M104 S.. with wait / TEMPERATURE_WAIT
 #   - every ~50 ms during homing and probing moves (G28, PROBE, QGL/Z_TILT
@@ -36,6 +36,10 @@
 # Not interruptible: built-in commands made of ordinary moves, such as a
 # scan-mode BED_MESH_CALIBRATE, or a long G4 dwell. Ordinary moves already in
 # the look-ahead queue (up to ~2 s of motion) still complete.
+#
+# The command is named PRINT_ABORT, not ABORT: Klipper registers its own
+# temporary ABORT command during manual probing (PROBE_CALIBRATE,
+# CARTOGRAPHER_SCAN_CALIBRATE, ...) and shuts down if the name is taken.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
@@ -77,8 +81,9 @@ class PrintAbort:
         self._orig_run_script = self.gcode.run_script
         self.gcode.run_script = self._run_script
 
-        self.gcode.register_command('ABORT', self.cmd_ABORT,
-                                    desc=self.cmd_ABORT_help)
+        # Never register plain 'ABORT' here, see the note at the top
+        self.gcode.register_command('PRINT_ABORT', self.cmd_PRINT_ABORT,
+                                    desc=self.cmd_PRINT_ABORT_help)
         self.gcode.register_command('ABORT_DISABLE', self.cmd_ABORT_DISABLE,
                                     desc=self.cmd_ABORT_DISABLE_help)
         self.gcode.register_command('ABORT_ENABLE', self.cmd_ABORT_ENABLE,
@@ -123,7 +128,7 @@ class PrintAbort:
         except Exception:
             return False
         cmd = script.strip().split('\n')[0].strip().upper()
-        return cmd.startswith('CANCEL_PRINT') or cmd == 'ABORT'
+        return cmd.startswith('CANCEL_PRINT') or cmd == 'PRINT_ABORT'
 
     def _wrap_endpoint(self, orig_cb, is_cancel):
         def wrapper(web_request):
@@ -164,7 +169,7 @@ class PrintAbort:
             script = web_request.get_str('script')
         else:
             script = 'CANCEL_PRINT'
-        if script.strip().upper() == 'ABORT':
+        if script.strip().upper() == 'PRINT_ABORT':
             return  # abort_gcode already ran
         self._orig_process_commands(script.split('\n'), need_ack=False)
 
@@ -288,9 +293,10 @@ class PrintAbort:
             gcmd.respond_raw(self.pheaters._get_temp(eventtime))
             eventtime = self.reactor.pause(eventtime + 1.)
 
-    cmd_ABORT_help = ("Lift the nozzle (abort_gcode). Sent from the console "
-                      "while a command is running, interrupts it first")
-    def cmd_ABORT(self, gcmd):
+    cmd_PRINT_ABORT_help = ("Lift the nozzle (abort_gcode). Sent from the "
+                            "console while a command is running, interrupts "
+                            "it first")
+    def cmd_PRINT_ABORT(self, gcmd):
         self._run_abort_gcode()
 
     cmd_ABORT_DISABLE_help = ("Start a section that a cancel request can't "
